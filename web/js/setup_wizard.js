@@ -111,8 +111,10 @@ export function h(tag, props = {}, ...children) {
   return el;
 }
 
+// timeoutMs: null opts out of the 60 s limit newer frontends put on fetchApi: a setup test waits
+// for a GPU to start, and Modal calls behind other routes can take longer too. Older ones ignore it.
 async function call(path, body) {
-  const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const options = body === undefined ? { timeoutMs: null } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), timeoutMs: null };
   const res = await api.fetchApi(path, options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
