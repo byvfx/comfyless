@@ -319,7 +319,8 @@ def _prompt_rejection(resp) -> dict:
     if isinstance(body, dict):
         return body
     text = (resp.text or "").strip()
-    print(f"[modal-bridge] ComfyUI refused the prompt with HTTP {resp.status_code}: {text[:2000]}", file=sys.stderr)
+    # The whole body goes to the Modal log; only the UI excerpt below is cut short.
+    print(f"[modal-bridge] ComfyUI refused the prompt with HTTP {resp.status_code}: {text}", file=sys.stderr)
     return {
         "error": {
             "type": "prompt_rejected",

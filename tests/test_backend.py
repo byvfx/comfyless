@@ -58,6 +58,14 @@ def test_prompt_rejection_survives_a_body_that_isnt_a_json_object(text):
         assert body["error"]["details"].startswith("500 Internal Server Error")
 
 
+def test_prompt_rejection_logs_the_whole_body_but_shows_an_excerpt(capsys):
+    text = "Traceback (most recent call last):\n" + "x" * 5000 + "\nTHE_ACTUAL_ERROR"
+    body = app._prompt_rejection(_PromptResponse(500, text))
+    assert "THE_ACTUAL_ERROR" in capsys.readouterr().err
+    assert "THE_ACTUAL_ERROR" not in body["error"]["details"]
+    assert body["error"]["details"].startswith(text[:500] + " ")
+
+
 def _response(disposition: str = "", url: str = "https://example.com/files/model.safetensors"):
     return SimpleNamespace(headers={"content-disposition": disposition} if disposition else {}, url=url)
 
