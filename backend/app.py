@@ -310,6 +310,27 @@ class _EventSender:
                     time.sleep(0.5 * (attempt + 1))
 
 
+def _prompt_rejection(resp) -> dict:
+    """ComfyUI's answer to a refused /prompt, also when it isn't JSON (e.g. a crash's plain 500 page)."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        return body
+    text = (resp.text or "").strip()
+    print(f"[modal-bridge] ComfyUI refused the prompt with HTTP {resp.status_code}: {text[:2000]}", file=sys.stderr)
+    return {
+        "error": {
+            "type": "prompt_rejected",
+            "message": f"ComfyUI in the cloud refused the prompt (HTTP {resp.status_code}).",
+            "details": f"{text[:500]} See `modal app logs {APP_NAME}` for ComfyUI's own log.".strip(),
+            "extra_info": {},
+        },
+        "node_errors": {},
+    }
+
+
 def _safe_join(root: Path, rel: str) -> Path:
     """Join a client-supplied relative path under root, refusing traversal."""
     path = (root / PurePosixPath(rel)).resolve()
@@ -410,7 +431,7 @@ class ComfyWorker:
                 timeout=60,
             )
             if resp.status_code != 200:
-                body = resp.json()
+                body = _prompt_rejection(resp)
                 emit("validation_error", body)
                 return {
                     "status": "error",

@@ -10,6 +10,8 @@ All notable changes to Comfyless are recorded here. The format follows [Keep a C
 - Clarified the README: which ComfyUI version the cloud runs, how custom node packs are installed, and that each starter pack shows its GPU.
 - The test suite now lives in this repository and runs in CI on Ubuntu and Windows with Python 3.10 and 3.12.
 - Documented how to install the dev dependencies and run pytest.
+- Fixed the setup test failing with "Fetch timeout" on newer ComfyUI frontends, which stop waiting for a request after 60 seconds while a cold GPU takes about a minute to start.
+- When ComfyUI in the cloud refuses a workflow with an error page that isn't JSON, the run now fails with that HTTP status and message instead of a `JSONDecodeError`. Click Deploy again to update the cloud worker.
 
 ## [0.3.5] - 2026-11-08
 

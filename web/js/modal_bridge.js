@@ -95,7 +95,7 @@ async function refreshStatus() {
 }
 
 async function syncModels() {
-  const res = await api.fetchApi("/modal_bridge/models/sync", { method: "POST" });
+  const res = await api.fetchApi("/modal_bridge/models/sync", { method: "POST", timeoutMs: null });
   const body = await res.json();
   if (!res.ok) return toast("error", "Cloud models", body.error);
   await app.refreshComboInNodes?.();
