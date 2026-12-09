@@ -4,6 +4,8 @@ All notable changes to Comfyless are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+- The README explains how to install when ComfyUI Manager refuses because the Comfy Registry flagged Comfyless: install via Git URL, or allow flagged packs on a trusted network.
+
 ## [0.3.6] - 2026-12-07
 
 - The sidebar tab, menus, dialogs, and settings group are labeled Comfyless. Modal still means your Modal account.

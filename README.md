@@ -18,6 +18,8 @@ In ComfyUI, open **Manager → Custom Nodes Manager**, search for **Comfyless**,
 
 If the search finds nothing (new versions wait for a Comfy Registry review), use **Manager → Install via Git URL** with `https://github.com/byvfx/comfyless` instead, then restart.
 
+If Manager says the install "is not allowed by the current security configuration", see [Troubleshooting](#troubleshooting): it happens when ComfyUI is reachable from other devices.
+
 ### 2. Set up
 
 After the restart, the **Comfyless setup** window opens by itself. Everything Comfyless does is in the **Comfyless** tab: click the **cloud icon** in ComfyUI's left sidebar. Reopen setup there any time with **Set up: sign in, deploy, test**. (The same commands are also in the main menu under **Extensions → Comfyless**.)
@@ -118,6 +120,7 @@ The cloud runs this computer's ComfyUI release when that release is v0.44.0 or n
 | "That link opened a web page, not a file" | Use the file's download link. On Hugging Face, open the file in the **Files** tab and copy the link from there. |
 | The first run after a break is slow | Starting a GPU takes about 45 seconds. Later runs are fast while it stays warm. |
 | Comfyless isn't in Manager's list | Wait a moment for the list to finish loading and search again. Or use **Install via Git URL** with `https://github.com/byvfx/comfyless`. |
+| Manager refuses to install: "This action is not allowed by the current security configuration" | The Comfy Registry's automatic security scan flags Comfyless, because it starts programs and handles your Modal sign-in to do its job. Manager installs a flagged pack only when ComfyUI listens on this computer alone, which is the default. If you start ComfyUI with `--listen` or `--listen 0.0.0.0` (for example, to open it from another device), use **Install via Git URL** with `https://github.com/byvfx/comfyless` instead. Or, on a network you trust, add `allow_flagged_nodepack_install = true` to the `[default]` section of ComfyUI-Manager's `config.ini` and restart ComfyUI. |
 | Installing from Manager fails with `CERTIFICATE_VERIFY_FAILED` | Common on a brand-new Windows, which adds a site's certificate only when Windows itself visits it. Open `https://cdn.comfy.org` once in Edge, then click **Install** again. |
 | ComfyUI won't start: "Visual C++ Redistributable is not installed" or an error loading `c10.dll` | ComfyUI needs Microsoft's Visual C++ runtime, which a brand-new Windows doesn't have. Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and start ComfyUI again. |
 | Anything else | Open **Check setup and spending**: each row says what's wrong and how to fix it. |
@@ -130,6 +133,7 @@ Limitations for now: cloud jobs don't appear in the queue panel, and packs that 
 - Your Modal sign-in is stored where Modal's own tools keep it (`~/.modal.toml`), and download keys only in your Modal account.
 - When a workflow uses partner nodes, your Comfy sign-in token travels with the job to your Modal container, as it does to your local ComfyUI, and is used there only to call Comfy's API. It isn't stored anywhere in the cloud.
 - Setup can only be changed from the computer running ComfyUI.
+- The Comfy Registry's automatic scan flags Comfyless for running programs (ComfyUI and your custom node installs on the cloud, `git`, Modal's sign-in), making network requests, and reading your Modal and Hugging Face keys. That is how it works; the source is all in this repository.
 
 ## Running tests
 
