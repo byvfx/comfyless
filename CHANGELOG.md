@@ -4,6 +4,8 @@ All notable changes to Comfyless are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-07
+
 - The sidebar tab, menus, dialogs, and settings group are labeled Comfyless. Modal still means your Modal account.
 - Replaced the logo with the Unplugged mark: a warm persimmon cloud with a plug cut from the bottom, on a charcoal tile.
 - Centered the logo above the title in the README.
