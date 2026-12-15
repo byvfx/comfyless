@@ -4,6 +4,8 @@
 
 **Run your ComfyUI workflows on a cloud GPU, from the ComfyUI you already use.**
 
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Comfyless-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/byvfx)
+
 Comfyless adds a **Local / Cloud** switch next to ComfyUI's Run button. With Cloud on, your workflow runs on a fast GPU (L40S, A100 or H100) in your own [Modal](https://modal.com) account, and the results appear in ComfyUI as if they ran on your computer. No server to manage, no terminal, and nothing runs (or costs) while you're not generating.
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md). Issues and pull requests belong in this repository.
