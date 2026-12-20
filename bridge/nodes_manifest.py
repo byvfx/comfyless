@@ -22,11 +22,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from ..backend.app import LOCAL_PACK_IGNORE_DIRS, is_secret_file, local_pack_ignored
+
 log = logging.getLogger("modal-bridge")
 
 SCHEMA = 1
 LOCAL_MAX_BYTES = 200 * 1024 * 1024
-_IGNORE_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}  # matches backend LOCAL_PACK_IGNORE
 _SKIP_NAMES = {"comfyui-manager": "ComfyUI-Manager is a local tool; the cloud doesn't need it."}
 SELF_DIR = Path(__file__).resolve().parent.parent  # this extension
 
@@ -99,7 +100,8 @@ def summary(manifest: dict) -> dict:
     return {
         "hash": manifest["hash"],
         "comfyui_version": manifest["comfyui_version"],
-        "packs": [{"name": p["name"], "source": p["source"], "label": _label(p)} for p in manifest["packs"]],
+        "packs": [{"name": p["name"], "source": p["source"], "label": _label(p), "withheld": p.get("withheld", [])}
+                  for p in manifest["packs"]],
         "skipped": manifest["skipped"],
     }
 
@@ -124,10 +126,13 @@ def _describe(entry: Path) -> dict:
         git = _git_info(entry)
         if git and git.get("url") and git.get("commit") and not git.get("dirty"):
             return {"name": name, "source": "git", "url": git["url"], "commit": git["commit"]}
-    size, digest = _content_hash(entry)
+    files, withheld = _pack_files(entry)
+    size, digest = _content_hash(entry, files)
     if size > LOCAL_MAX_BYTES:
         return {"name": name, "skip": f"Too big to upload ({size // (1024 * 1024)} MB; it probably includes model files)."}
     pack = {"name": name, "source": "local", "path": str(entry), "is_file": entry.is_file(), "content_hash": digest}
+    if withheld:
+        pack["withheld"] = withheld  # files that look like keys or passwords; never uploaded
     if entry.is_file():
         pack["filename"] = entry.name
     return pack
@@ -229,13 +234,28 @@ def _public_url(url: str | None) -> str | None:
     return url if url.startswith(("https://", "http://")) else None
 
 
-def _content_hash(entry: Path) -> tuple[int, str]:
+def _pack_files(entry: Path) -> tuple[list[Path], list[str]]:
+    """(files the cloud gets, secret files held back) of a local pack, by the backend's upload rule."""
+    if entry.is_file():
+        return [entry], []
+    files, withheld = [], []
+    for p in sorted(entry.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(entry)
+        if local_pack_ignored(rel):
+            if is_secret_file(p.name) and not set(rel.parts[:-1]) & LOCAL_PACK_IGNORE_DIRS:
+                withheld.append(rel.as_posix())
+            continue
+        files.append(p)
+    return files, withheld
+
+
+def _content_hash(entry: Path, files: list[Path] | None = None) -> tuple[int, str]:
     h = hashlib.sha256()
     total = 0
-    files = [entry] if entry.is_file() else sorted(
-        p for p in entry.rglob("*")
-        if p.is_file() and not (set(p.relative_to(entry).parts[:-1]) & _IGNORE_DIRS) and p.suffix != ".pyc"
-    )
+    if files is None:
+        files = _pack_files(entry)[0]
     for f in files:
         size = f.stat().st_size
         total += size

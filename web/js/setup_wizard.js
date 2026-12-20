@@ -160,7 +160,8 @@ function nodesList(nodes) {
     h("p", { class: "mb-muted" }, packs.length
       ? `Mirrors ComfyUI ${nodes.comfyui_version || ""} and ${packs.length} custom node pack(s) from this computer:`
       : `Mirrors ComfyUI ${nodes.comfyui_version || ""}. No custom node packs to mirror.`),
-    packs.length ? h("ul", { class: "mb-list" }, packs.map((p) => h("li", {}, `${p.name}: ${p.label}`))) : null,
+    packs.length ? h("ul", { class: "mb-list" }, packs.map((p) => h("li", {}, `${p.name}: ${p.label}`,
+      p.withheld?.length ? h("div", { class: "mb-muted" }, `Not copied, looks like keys or passwords: ${p.withheld.join(", ")}`) : null))) : null,
     (nodes.skipped || []).length
       ? h("p", { class: "mb-muted" }, "Not mirrored: " + nodes.skipped.map((s) => `${s.name} (${s.reason})`).join("; "))
       : null);

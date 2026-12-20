@@ -30,7 +30,7 @@ import modal.exception as mx
 from server import PromptServer
 
 from ..backend import app as backend
-from . import config, errors, nodes_manifest, pricing
+from . import config, errors, nodes_manifest, notify, pricing
 from .cloud_nodes import cloud_nodes
 from .modal_client import get_client, reset_client
 
@@ -219,7 +219,12 @@ class Setup:
         self._emit_deploy(line="Starting deploy. The first one builds the cloud image and takes a few minutes; "
                                "each custom node pack adds a minute or two the first time.")
         try:
-            env["COMFYLESS_NODES_MANIFEST"] = str(nodes_manifest.write(nodes_manifest.build(), _manifest_path()))
+            manifest = nodes_manifest.build()
+            env["COMFYLESS_NODES_MANIFEST"] = str(nodes_manifest.write(manifest, _manifest_path()))
+            for pack in manifest["packs"]:
+                if pack.get("withheld"):
+                    self._emit_deploy(line=f"{pack['name']}: not copying {', '.join(pack['withheld'])} "
+                                           "(looks like keys or passwords). Add those in the cloud yourself if the pack needs them.")
         except Exception as exc:
             log.warning("[modal-bridge] couldn't list custom nodes, deploying plain ComfyUI: %s", exc)
             self._emit_deploy(line=f"Couldn't list your custom nodes ({exc}); deploying plain ComfyUI.")
@@ -257,7 +262,7 @@ class Setup:
     def _emit_deploy(self, **data) -> None:
         if "line" in data:
             self.deploy["log"].append(data["line"])
-        PromptServer.instance.send_sync("modal_bridge.deploy", data)
+        notify.send("modal_bridge.deploy", data)
 
     def _finish_deploy(self, error: str | None) -> None:
         self.deploy["state"] = "error" if error else "done"
@@ -313,7 +318,7 @@ class Setup:
             "workflow": None,
             "inputs": [],
             "gpu": gpu,
-            "client": {"bridge_version": "0.3.6", "comfyui_version": backend.COMFYUI_VERSION},
+            "client": {"bridge_version": "0.3.7", "comfyui_version": backend.COMFYUI_VERSION},
         }
         t0 = time.time()
         result = await client.worker(gpu, scaledown_s).run.remote.aio(payload)

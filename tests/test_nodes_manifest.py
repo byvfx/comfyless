@@ -142,3 +142,27 @@ def test_too_big_local_pack_is_skipped(tmp_path, monkeypatch):
     pack.mkdir()
     (pack / "model.bin").write_bytes(b"x" * 100)
     assert "Too big to upload" in nm._describe(pack)["skip"]
+
+
+def test_local_pack_holds_back_files_that_look_like_keys(tmp_path):
+    pack = tmp_path / "keyed-pack"
+    (pack / "config").mkdir(parents=True)
+    (pack / ".git").mkdir()
+    (pack / "nodes.py").write_text("x = 1\n")
+    (pack / "api_key.py").write_text("def load(): ...\n")  # code: kept
+    (pack / ".env").write_text("OPENAI_API_KEY=sk-test\n")
+    (pack / "config" / "api_key.txt").write_text("sk-test\n")
+    (pack / ".git" / "token.txt").write_text("not listed: .git is skipped anyway\n")
+
+    files, withheld = nm._pack_files(pack)
+    assert sorted(p.relative_to(pack).as_posix() for p in files) == ["api_key.py", "nodes.py"]
+    assert withheld == [".env", "config/api_key.txt"]
+
+    described = nm._describe(pack)
+    assert described["withheld"] == withheld
+    _, before = nm._content_hash(pack)
+    (pack / ".env").write_text("OPENAI_API_KEY=sk-changed\n")
+    assert nm._content_hash(pack)[1] == before  # held-back files don't change what the cloud gets
+
+    summary = nm.summary({"hash": "h", "comfyui_version": "v0.44.0", "packs": [described], "skipped": []})
+    assert summary["packs"][0]["withheld"] == withheld
