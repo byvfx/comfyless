@@ -86,8 +86,37 @@ COMFY_DIR = Path(COMFY_ROOT)
 COMFY_HOST = "127.0.0.1:8188"
 BUILD_DIR = "/opt/comfyless"  # in the image: pip constraints, per-pack build reports, manifest hash
 
-# Not uploaded with packs copied from the user's computer ("local" source).
-LOCAL_PACK_IGNORE = ["**/.git", "**/__pycache__", "**/*.pyc", "**/.venv", "**/venv", "**/node_modules"]
+# Files that usually hold another pack's keys or passwords. Never copied to the cloud with a pack
+# from the user's computer; the bridge lists what it held back (bridge/nodes_manifest.py).
+# Matched case-insensitively against file names, at any depth.
+SECRET_FILE_GLOBS = (
+    ".env", ".env.*", "*.env", ".netrc", "_netrc", ".npmrc", ".pypirc",
+    "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",
+    "*credential*.json", "*credentials*.yaml", "*credentials*.yml", "*credentials*.toml", "*credentials*.txt",
+    "*secret*.json", "*secret*.yaml", "*secret*.yml", "*secret*.toml", "*secret*.txt",
+    "*api_key*", "*apikey*", "*api-key*", "*token*.json", "*token*.txt",
+)
+LOCAL_PACK_IGNORE_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules"})
+
+
+def is_secret_file(name: str) -> bool:
+    """Whether a file name matches SECRET_FILE_GLOBS. Python files never do: a pack needs its code."""
+    import fnmatch
+
+    lowered = name.lower()
+    return not lowered.endswith(".py") and any(fnmatch.fnmatchcase(lowered, glob) for glob in SECRET_FILE_GLOBS)
+
+
+def local_pack_ignored(rel: Path) -> bool:
+    """Whether a path inside a pack copied from the user's computer stays behind (Modal's `ignore`).
+
+    `rel` is relative to the pack. The bridge hashes a pack with the same rule, so its fingerprint
+    matches what is uploaded.
+    """
+    parts = PurePosixPath(*Path(rel).parts).parts
+    if not parts or set(parts) & LOCAL_PACK_IGNORE_DIRS:
+        return bool(parts)
+    return parts[-1].endswith(".pyc") or is_secret_file(parts[-1])
 
 # ComfyUI websocket events relayed to the local UI (spec §5.3).
 FORWARDED_EVENTS = {
@@ -214,7 +243,7 @@ def _with_packs(image: modal.Image, manifest: dict) -> modal.Image:
             if pack.get("is_file"):
                 image = image.add_local_file(pack["path"], dest, copy=True)
             else:
-                image = image.add_local_dir(pack["path"], dest, copy=True, ignore=LOCAL_PACK_IGNORE)
+                image = image.add_local_dir(pack["path"], dest, copy=True, ignore=local_pack_ignored)
         spec = {k: v for k, v in pack.items() if k != "path"}  # content_hash keeps a local pack's step fresh
         image = image.run_function(_install_pack, kwargs={"pack": spec}, timeout=30 * 60)
     return image.run_commands(f"echo {manifest.get('hash') or 'core'} > {BUILD_DIR}/manifest_hash")
@@ -739,19 +768,7 @@ def download_model(url: str, dest: str, progress_key: str | None = None) -> dict
 
     import requests
 
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname or ""
-
-    def is_host(domain: str) -> bool:
-        return parsed.scheme == "https" and (host == domain or host.endswith("." + domain))
-
-    # Credentials only go to the exact service over HTTPS. requests drops the Authorization
-    # header itself when a redirect leaves that host (e.g. to a CDN).
-    headers = {}
-    if is_host("huggingface.co") and os.environ.get("HF_TOKEN"):
-        headers["Authorization"] = f"Bearer {os.environ['HF_TOKEN']}"
-    elif is_host("civitai.com") and os.environ.get("CIVITAI_TOKEN"):
-        headers["Authorization"] = f"Bearer {os.environ['CIVITAI_TOKEN']}"
+    host = urllib.parse.urlparse(url).hostname or ""
 
     events = modal.Queue.from_name(EVENTS_QUEUE, create_if_missing=True) if progress_key else None
 
@@ -763,7 +780,9 @@ def download_model(url: str, dest: str, progress_key: str | None = None) -> dict
                 print(f"[modal-bridge] progress event dropped: {exc}", file=sys.stderr)
 
     t0 = time.time()
-    with requests.get(url, headers=headers, stream=True, allow_redirects=True, timeout=60) as resp:
+    session = requests.Session()
+    session.trust_env = False  # no proxy, .netrc or other credentials from the environment
+    with session, _open_download(session, url, os.environ) as resp:
         if resp.status_code in (401, 403):
             raise PermissionError(f"{host} refused the download ({resp.status_code}). It may need an access key "
                                   "(Setup, step 2) or accepting the model's license on its page.")
@@ -795,6 +814,48 @@ def download_model(url: str, dest: str, progress_key: str | None = None) -> dict
             raise
     models_vol.commit()
     return {"path": dest, "size": target.stat().st_size, "seconds": time.time() - t0}
+
+
+# The only hosts a download key is ever sent to, and the Modal Secret key each one uses.
+CREDENTIAL_HOSTS = {"huggingface.co": "HF_TOKEN", "civitai.com": "CIVITAI_TOKEN"}
+MAX_REDIRECTS = 5
+_REDIRECTS = {301, 302, 303, 307, 308}
+
+
+def _credential_headers(url: str, env) -> dict:
+    """The Authorization header for url: only for an exact CREDENTIAL_HOSTS host over HTTPS on the
+    default port, with no user info in the URL. Empty for anything else, including subdomains."""
+    parsed = urllib.parse.urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        return {}
+    if parsed.scheme != "https" or port not in (None, 443) or parsed.username or parsed.password:
+        return {}
+    var = CREDENTIAL_HOSTS.get((parsed.hostname or "").lower())
+    token = env.get(var) if var else None
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _open_download(session, url: str, env):
+    """GET url as a stream, following redirects one hop at a time.
+
+    Every request, including each redirect hop, gets a key only if `_credential_headers` allows
+    it for that exact URL, so a key never goes to a CDN or any other host a service redirects to.
+    Only HTTPS is followed.
+    """
+    for _ in range(MAX_REDIRECTS + 1):
+        if urllib.parse.urlparse(url).scheme != "https":
+            raise ValueError("Only https:// download links are supported.")
+        resp = session.get(url, headers=_credential_headers(url, env), stream=True, allow_redirects=False, timeout=60)
+        if resp.status_code not in _REDIRECTS:
+            return resp
+        location = resp.headers.get("location")
+        resp.close()
+        if not location:
+            raise ValueError(f"The download redirected without saying where (HTTP {resp.status_code}).")
+        url = urllib.parse.urljoin(url, location)
+    raise ValueError("The download redirected too many times.")
 
 
 def _download_filename(resp) -> str:

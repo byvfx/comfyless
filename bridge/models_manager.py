@@ -25,9 +25,8 @@ from typing import Awaitable, Callable
 
 import folder_paths
 import modal
-from server import PromptServer
 
-from . import errors, model_packs
+from . import errors, model_packs, notify
 from .modal_client import get_client
 from .models_sync import _NON_MODEL_KINDS, PLACEHOLDER_ROOT
 
@@ -192,7 +191,7 @@ class ModelManager:
         return t
 
     def _emit(self) -> None:
-        PromptServer.instance.send_sync(EVENT, {"transfers": list(self.transfers.values())})
+        notify.send(EVENT, {"transfers": list(self.transfers.values())})
 
     def _prune(self) -> None:
         cutoff = time.time() - KEEP_FINISHED_S

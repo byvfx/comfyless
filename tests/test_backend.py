@@ -142,8 +142,109 @@ def test_control_partition_is_separate_from_events():
     assert app.control_partition("job") != "job"
 
 
-def test_local_pack_ignore_matches_the_bridge():
+def test_local_pack_upload_rule():
     from comfyless.bridge import nodes_manifest
 
-    dirs = {Path(p).name for p in app.LOCAL_PACK_IGNORE if not p.endswith(".pyc")}
-    assert dirs == nodes_manifest._IGNORE_DIRS
+    assert nodes_manifest.local_pack_ignored is app.local_pack_ignored  # the bridge hashes what uploads
+    for kept in ("nodes.py", "api_key.py", "web/js/ui.js", "config.json", "requirements.txt", "env.py", "secrets.py"):
+        assert not app.local_pack_ignored(Path(kept)), kept
+    for held in (".git", "a/__pycache__/x.pyc", "x.pyc", "node_modules/a/b.js", ".env", "sub/.env.local", "prod.env",
+                 "API_KEY.txt", "my_api_key", "keys/server.pem", "client_secret.json", "credentials.json",
+                 "hf_token.txt", ".netrc", "id_rsa"):
+        assert app.local_pack_ignored(Path(held)), held
+
+
+# -- download keys: only to the exact service host over HTTPS, never to a redirect target -------
+
+ENV = {"HF_TOKEN": "hf_secret", "CIVITAI_TOKEN": "civ_secret"}
+
+
+@pytest.mark.parametrize(
+    "url, token",
+    [
+        ("https://huggingface.co/org/repo/resolve/main/model.safetensors", "hf_secret"),
+        ("https://HuggingFace.co/org/repo/resolve/main/model.safetensors", "hf_secret"),
+        ("https://huggingface.co:443/org/repo/resolve/main/x", "hf_secret"),
+        ("https://civitai.com/api/download/models/123", "civ_secret"),
+    ],
+)
+def test_credential_headers_for_the_service_itself(url, token):
+    assert app._credential_headers(url, ENV) == {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://huggingface.co/org/repo/resolve/main/x",  # not HTTPS
+        "https://cdn-lfs.huggingface.co/repos/x",  # a subdomain, e.g. the CDN a download redirects to
+        "https://huggingface.co.evil.example/x",
+        "https://evilhuggingface.co/x",
+        "https://user:pass@huggingface.co/x",
+        "https://huggingface.co:8443/x",
+        "https://huggingface.co:notaport/x",
+        "https://example.com/model.safetensors",
+        "https://civitai.com.example/x",
+    ],
+)
+def test_no_credential_headers_anywhere_else(url):
+    assert app._credential_headers(url, ENV) == {}
+
+
+def test_no_credential_headers_without_a_saved_key():
+    assert app._credential_headers("https://huggingface.co/x", {}) == {}
+    assert app._credential_headers("https://huggingface.co/x", {"HF_TOKEN": ""}) == {}
+
+
+class _Resp:
+    def __init__(self, status_code=200, location=None):
+        self.status_code = status_code
+        self.headers = {"location": location} if location else {}
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _Session:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def get(self, url, headers, stream, allow_redirects, timeout):
+        assert allow_redirects is False  # every hop is checked here, not inside requests
+        self.calls.append((url, headers))
+        return self.responses.pop(0)
+
+
+def test_open_download_sends_the_key_on_the_first_hop_only():
+    session = _Session([_Resp(302, "https://cdn-lfs.huggingface.co/signed?x=1"), _Resp(200)])
+    resp = app._open_download(session, "https://huggingface.co/org/repo/resolve/main/m.safetensors", ENV)
+    assert resp.status_code == 200
+    assert session.calls == [
+        ("https://huggingface.co/org/repo/resolve/main/m.safetensors", {"Authorization": "Bearer hf_secret"}),
+        ("https://cdn-lfs.huggingface.co/signed?x=1", {}),
+    ]
+
+
+def test_open_download_resolves_relative_redirects_on_the_same_host():
+    session = _Session([_Resp(307, "/org/renamed/resolve/main/m.safetensors"), _Resp(200)])
+    app._open_download(session, "https://huggingface.co/org/repo/resolve/main/m.safetensors", ENV)
+    assert session.calls[1] == ("https://huggingface.co/org/renamed/resolve/main/m.safetensors", {"Authorization": "Bearer hf_secret"})
+
+
+def test_open_download_refuses_a_redirect_to_http():
+    first = _Resp(302, "http://example.com/m.safetensors")
+    with pytest.raises(ValueError, match="https"):
+        app._open_download(_Session([first]), "https://civitai.com/api/download/models/1", ENV)
+    assert first.closed
+
+
+def test_open_download_refuses_a_plain_http_link():
+    with pytest.raises(ValueError, match="https"):
+        app._open_download(_Session([]), "http://huggingface.co/x", ENV)
+
+
+def test_open_download_stops_after_too_many_redirects():
+    loop = [_Resp(302, "https://civitai.com/again") for _ in range(app.MAX_REDIRECTS + 1)]
+    with pytest.raises(ValueError, match="too many"):
+        app._open_download(_Session(loop), "https://civitai.com/api/download/models/1", ENV)

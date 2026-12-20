@@ -21,7 +21,7 @@ from aiohttp import web
 from server import PromptServer
 
 from ..backend import app as backend
-from . import config, errors
+from . import config, errors, notify
 from . import inputs as inputs_mod
 from .cloud_nodes import cloud_nodes
 from .modal_client import get_client
@@ -37,13 +37,14 @@ DEFAULT_GPU = "L40S"
 DEFAULT_SCALEDOWN_S = 300
 MODAL_APPS_URL = "https://modal.com/apps"
 
-_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-
-# extra_data keys the cloud's ComfyUI needs from the frontend's request. The two Comfy account
-# credentials let partner (API) nodes bill the user's Comfy account from the cloud, exactly as they
-# would locally; without them every partner node fails with "Please login first". ComfyUI pops them
-# off extra_data before anything is queued or written to history, on both ends.
-FORWARDED_EXTRA_DATA = ("auth_token_comfy_org", "api_key_comfy_org", "comfy_usage_source", "preview_method")
+# extra_data keys the cloud's ComfyUI needs from the frontend's request.
+FORWARDED_EXTRA_DATA = ("comfy_usage_source", "preview_method")
+# The Comfy account credentials the frontend adds to every /prompt. They let partner (API) nodes
+# bill the user's Comfy account from the cloud, exactly as they would locally; without them every
+# partner node fails with "Please login first". They are forwarded only for a workflow that has a
+# partner node, and only while the "Partner nodes use my Comfy account" setting is on. ComfyUI pops
+# them off extra_data before anything is queued or written to history, on both ends.
+COMFY_ACCOUNT_KEYS = ("auth_token_comfy_org", "api_key_comfy_org")
 
 _runner: CloudRunner | None = None
 _setup: Setup | None = None
@@ -74,19 +75,39 @@ def _is_api_node(class_type: str | None) -> bool:
         return False
 
 
-def _api_nodes_without_account(prompt: dict, extra: dict) -> dict:
-    """node_errors for partner nodes when the request carries no Comfy sign-in or API key."""
-    if extra.get("auth_token_comfy_org") or extra.get("api_key_comfy_org"):
+def _has_api_nodes(prompt: dict) -> bool:
+    return any(_is_api_node(node.get("class_type")) for node in prompt.values() if isinstance(node, dict))
+
+
+def _comfy_account(prompt: dict, extra: dict, allowed: bool) -> dict:
+    """The Comfy account credentials to send with this job: none unless it has a partner node and the setting allows it."""
+    if not allowed or not _has_api_nodes(prompt):
         return {}
+    return {k: extra[k] for k in COMFY_ACCOUNT_KEYS if isinstance(extra.get(k), str) and extra[k]}
+
+
+def _account_hint(allowed: bool) -> tuple[str, str]:
+    """(short message, what to do) for partner nodes that can't run in the cloud."""
+    if allowed:
+        return ("Partner node needs your Comfy account",
+                "Sign in to Comfy (the account button in the top-right) or add an API key, then run again.")
+    return ("Partner nodes are switched off for the cloud",
+            "Turn on Settings → Comfyless → Partner nodes use my Comfy account, or run this workflow locally.")
+
+
+def _api_nodes_without_account(prompt: dict, account: dict, allowed: bool = True) -> dict:
+    """node_errors for partner nodes when the job won't carry a Comfy sign-in or API key."""
+    if account:
+        return {}
+    message, how = _account_hint(allowed)
     errors = {}
     for node_id, node in prompt.items():
         if _is_api_node(node.get("class_type")):
             errors[node_id] = {
                 "errors": [{
                     "type": "custom_validation_failed",
-                    "message": "Partner node needs your Comfy account",
-                    "details": f"{node['class_type']} runs on Comfy's API and bills your Comfy account, not Modal. "
-                               "Sign in to Comfy (the account button in the top-right) or add an API key, then run again.",
+                    "message": message,
+                    "details": f"{node['class_type']} runs on Comfy's API and bills your Comfy account, not Modal. {how}",
                     "extra_info": {},
                 }],
                 "dependent_outputs": [],
@@ -102,12 +123,21 @@ async def _sync_models() -> dict:
     return {"models": len(paths), "created": created, "removed": removed}
 
 
+def _is_local(request: web.Request) -> bool:
+    return request.remote in notify.LOOPBACK
+
+
+# What callers on the network see instead of the reason Modal can't be reached: that text can hold
+# account names and raw error messages, which only the person at this computer needs.
+REMOTE_NOT_CONNECTED = "Comfyless isn't connected to Modal. Check it on the computer running ComfyUI."
+
+
 def _local_only(request: web.Request, mutating: bool = True):
     """None if the request may use setup routes, else the error response to return.
 
     Compare the result with `is None`: an aiohttp Response is a mapping, so it is falsy.
     """
-    if request.remote not in _LOOPBACK:
+    if not _is_local(request):
         return web.json_response({"error": "Setup can only be used on the computer running ComfyUI."}, status=403)
     if mutating and request.content_type != "application/json":  # a cross-site form can't send JSON
         return web.json_response({"error": "expected application/json"}, status=415)
@@ -144,6 +174,19 @@ async def _json_body(request: web.Request) -> dict:
     return body if isinstance(body, dict) else {}
 
 
+def _status(client, local: bool) -> dict:
+    """The frontend's status check. Callers on the network get no error text."""
+    error = client.error_text
+    return {
+        "connected": client.ready,
+        "error": error if local or error is None else REMOTE_NOT_CONNECTED,
+        "setup_done": config.load()["setup_done"],
+        "running": _runner.current.prompt_id if _runner and _runner.current else None,
+        "pending": len(_runner.pending) if _runner else 0,
+        "gpus": list(GPUS),
+    }
+
+
 async def _connect() -> None:
     """(Re)connect to the deployed app and refresh the cloud model list; tells open tabs the result."""
     client = get_client()
@@ -161,7 +204,9 @@ async def _connect() -> None:
             await cloud_nodes.refresh()
         except Exception as exc:
             log.warning("[modal-bridge] couldn't read the cloud's node list: %s", exc)
-    PromptServer.instance.send_sync("modal_bridge.connection", {"connected": client.ready, "error": client.error_text})
+    error = client.error_text
+    notify.send("modal_bridge.connection", {"connected": client.ready, "error": error},
+                {"connected": client.ready, "error": error and REMOTE_NOT_CONNECTED})
 
 
 def setup() -> None:
@@ -179,7 +224,8 @@ def setup() -> None:
         if not client.ready:
             await client.warm_up()
             if not client.ready:
-                return _bad_request("modal_not_connected", "Can't reach your Modal app", client.error_text)
+                return _bad_request("modal_not_connected", "Can't reach your Modal app",
+                                    client.error_text if _is_local(request) else REMOTE_NOT_CONNECTED)
 
         json_data = server.trigger_on_prompt(await request.json())  # run custom nodes' on_prompt hooks, as /prompt does
         prompt = json_data.get("prompt")
@@ -231,12 +277,14 @@ def setup() -> None:
         extra = json_data.get("extra_data") or {}
         if not isinstance(extra, dict):
             extra = {}
-        if no_account := _api_nodes_without_account(prompt, extra):
+        account_allowed = options.get("comfy_account", True) is not False
+        account = _comfy_account(prompt, extra, account_allowed)
+        if no_account := _api_nodes_without_account(prompt, account, account_allowed):
+            message, how = _account_hint(account_allowed)
             return _bad_request(
                 "prompt_outputs_failed_validation",
-                "Partner nodes need your Comfy account",
-                "Sign in to Comfy (the account button in the top-right) or add an API key, then run again. "
-                "Partner nodes bill your Comfy account, not Modal.",
+                "Partner nodes need your Comfy account" if account_allowed else message,
+                f"{how} Partner nodes bill your Comfy account, not Modal.",
                 no_account,
             )
 
@@ -253,11 +301,13 @@ def setup() -> None:
                 scaledown_s=scaledown_s,
                 partial_execution_targets=partial,
                 input_files=input_files,
-                extra_data={k: extra[k] for k in FORWARDED_EXTRA_DATA if extra.get(k) is not None},
+                extra_data={**{k: extra[k] for k in FORWARDED_EXTRA_DATA if extra.get(k) is not None}, **account},
             )
         )
         number = len(_runner.pending)
-        return web.json_response({"prompt_id": prompt_id, "number": number, "node_errors": valid[3]})
+        # Tells the frontend the job carries the Comfy account, so it can say so the first time.
+        return web.json_response({"prompt_id": prompt_id, "number": number, "node_errors": valid[3],
+                                  "modal_bridge_comfy_account": bool(account)})
 
     @routes.post("/modal_bridge/interrupt")
     async def post_interrupt(request: web.Request):
@@ -271,25 +321,18 @@ def setup() -> None:
         return web.json_response({"interrupted": await _runner.interrupt(prompt_id)})
 
     @routes.post("/modal_bridge/models/sync")
-    async def post_sync_models(_request: web.Request):
+    async def post_sync_models(request: web.Request):
+        if (denied := _local_only(request, mutating=False)) is not None:
+            return denied
         try:
             return web.json_response(await _sync_models())
         except Exception as exc:
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=502)
+            log.warning("[modal-bridge] model sync failed: %s", exc)
+            return web.json_response({"error": errors.friendly(exc)}, status=502)
 
     @routes.get("/modal_bridge/status")
-    async def get_status(_request: web.Request):
-        client = get_client()
-        return web.json_response(
-            {
-                "connected": client.ready,
-                "error": client.error_text,
-                "setup_done": config.load()["setup_done"],
-                "running": _runner.current.prompt_id if _runner.current else None,
-                "pending": len(_runner.pending),
-                "gpus": list(GPUS),
-            }
-        )
+    async def get_status(request: web.Request):
+        return web.json_response(_status(get_client(), _is_local(request)))
 
     # -- setup wizard and health check (spec §7.2, §7.5) ---------------------------------------
 

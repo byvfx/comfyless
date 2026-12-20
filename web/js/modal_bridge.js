@@ -11,7 +11,10 @@ const SETTING = {
   enabled: `${EXT}.Enabled`,
   gpu: `${EXT}.GPU`,
   idleMinutes: `${EXT}.IdleMinutes`,
+  comfyAccount: `${EXT}.ComfyAccount`,
 };
+// Set once the user has been told that a cloud job carried their Comfy account.
+const COMFY_ACCOUNT_NOTICE = "comfyless.comfyAccountNoticeShown";
 const TOGGLE_CLASS = "modal-bridge-toggle";
 
 // prompt_ids of cloud jobs that haven't finished, so Interrupt/Cancel go to the bridge.
@@ -158,11 +161,18 @@ function installFetchHook() {
       body.modal_bridge = {
         gpu: setting(SETTING.gpu),
         scaledown_s: Math.round(Number(setting(SETTING.idleMinutes)) * 60),
+        comfy_account: setting(SETTING.comfyAccount) !== false,
       };
       const res = await originalFetchApi("/modal_bridge/prompt", { ...options, body: JSON.stringify(body) });
       if (res.ok) {
-        const { prompt_id } = await res.clone().json();
+        const { prompt_id, modal_bridge_comfy_account } = await res.clone().json();
         if (prompt_id) cloudJobs.add(prompt_id);
+        if (modal_bridge_comfy_account && !localStorage.getItem(COMFY_ACCOUNT_NOTICE)) {
+          localStorage.setItem(COMFY_ACCOUNT_NOTICE, "1");
+          toast("info", "Partner nodes use your Comfy account",
+            "This workflow has partner nodes, so your Comfy sign-in went with it to your Modal GPU, which uses it only to call Comfy's API. " +
+            "Turn this off in Settings → Comfyless.", 12000);
+        }
       } else {
         // Models only on this computer: offer to upload them, next to ComfyUI's own error display.
         const missing = (await res.clone().json().catch(() => ({})))?.error?.extra_info?.modal_bridge_missing_models;
@@ -294,6 +304,14 @@ app.registerExtension({
       type: "slider",
       attrs: { min: 1, max: 20, step: 1 },
       defaultValue: 5,
+    },
+    {
+      id: SETTING.comfyAccount,
+      category: ["Comfyless", "Execution", "ComfyAccount"],
+      name: "Partner nodes use my Comfy account",
+      tooltip: "Partner (API) nodes bill your Comfy account. When on, a cloud workflow that has partner nodes takes your Comfy sign-in to your Modal GPU, which uses it only to call Comfy's API. Workflows without partner nodes never carry it. When off, run partner nodes locally.",
+      type: "boolean",
+      defaultValue: true,
     },
   ],
   commands: [

@@ -133,9 +133,11 @@ Limitations for now: cloud jobs don't appear in the queue panel, and packs that 
 
 - Your workflows, images and models stay in your own Modal account.
 - Your Modal sign-in is stored where Modal's own tools keep it (`~/.modal.toml`), and download keys only in your Modal account.
-- When a workflow uses partner nodes, your Comfy sign-in token travels with the job to your Modal container, as it does to your local ComfyUI, and is used there only to call Comfy's API. It isn't stored anywhere in the cloud.
-- Setup can only be changed from the computer running ComfyUI.
-- The Comfy Registry's automatic scan flags Comfyless for running programs (ComfyUI and your custom node installs on the cloud, `git`, Modal's sign-in), making network requests, and reading your Modal and Hugging Face keys. That is how it works; the source is all in this repository.
+- Hugging Face and Civitai keys are sent only to `huggingface.co` and `civitai.com` over HTTPS, never to the download servers those sites redirect to.
+- When a cloud workflow has partner nodes, your Comfy sign-in goes with that job to your Modal container, as it does to your local ComfyUI, and is used there only to call Comfy's API. Workflows without partner nodes never carry it. Turn it off in Settings → Comfyless → **Partner nodes use my Comfy account**.
+- Deploy never copies files that look like keys or passwords (`.env`, `*.pem`, `api_key.txt`, …) from your custom node packs. The setup dialog lists any it held back.
+- Setup, deploy progress and model transfers are only visible on the computer running ComfyUI, even with `--listen`.
+- The Comfy Registry's automatic scan flags Comfyless for running programs (ComfyUI and your custom node installs on the cloud, `git`, Modal's sign-in), making network requests, and reading your Modal and Hugging Face keys. [SECURITY.md](SECURITY.md) explains each one: what it does, why, and where your data goes.
 
 ## Running tests
 

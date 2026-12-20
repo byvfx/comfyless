@@ -49,6 +49,43 @@ def test_partner_nodes_need_a_comfy_account(node_types):
     assert routes._api_nodes_without_account(prompt, {"auth_token_comfy_org": "t"}) == {}
     assert routes._api_nodes_without_account(prompt, {"api_key_comfy_org": "k"}) == {}
 
+    off = routes._api_nodes_without_account(prompt, {}, allowed=False)
+    assert "switched off" in off["1"]["errors"][0]["message"]
+    assert "Settings" in off["1"]["errors"][0]["details"]
+
+
+ACCOUNT = {"auth_token_comfy_org": "tok", "api_key_comfy_org": "key", "preview_method": "auto", "extra_pnginfo": {}}
+
+
+def test_comfy_account_goes_only_with_partner_nodes(node_types):
+    node_types({"OpenAIImage": type("OpenAIImage", (), {"API_NODE": True}), "KSampler": type("KSampler", (), {})})
+    partner = {"1": {"class_type": "OpenAIImage", "inputs": {}}, "2": {"class_type": "KSampler", "inputs": {}}}
+    plain = {"2": {"class_type": "KSampler", "inputs": {}}}
+
+    assert routes._comfy_account(partner, ACCOUNT, True) == {"auth_token_comfy_org": "tok", "api_key_comfy_org": "key"}
+    assert routes._comfy_account(plain, ACCOUNT, True) == {}  # a workflow without partner nodes never carries it
+    assert routes._comfy_account(partner, ACCOUNT, False) == {}  # the setting is off
+    assert routes._comfy_account(partner, {"auth_token_comfy_org": "", "api_key_comfy_org": 5}, True) == {}
+
+
+def test_forwarded_extra_data_holds_no_credentials():
+    assert not set(routes.FORWARDED_EXTRA_DATA) & set(routes.COMFY_ACCOUNT_KEYS)
+
+
+class _Client:
+    def __init__(self, ready, error):
+        self.ready, self.error_text = ready, error
+
+
+def test_status_hides_the_error_from_the_network(monkeypatch):
+    monkeypatch.setattr(routes, "_runner", None)
+    client = _Client(False, "AuthError: token for workspace alice-studio is invalid")
+    assert routes._status(client, local=True)["error"] == client.error_text
+    remote = routes._status(client, local=False)
+    assert remote["error"] == routes.REMOTE_NOT_CONNECTED
+    assert "alice" not in str(remote)
+    assert routes._status(_Client(True, None), local=False)["error"] is None
+
 
 def test_a_node_class_that_raises_is_not_a_partner_node(node_types):
     class Weird:
